@@ -23,7 +23,7 @@ import { isVueNodes, applyAdaptiveCanvasOnly } from "../shared/nodes2.mjs";
 import { passComfyShortcut } from "../shared/text_shortcuts.mjs";
 import { installCanvasZoomPassthrough } from "../shared/canvas_zoom.mjs";
 import { removeNodeWidget } from "../shared/remove_widget.mjs";
-import { readState, accentOf, clampValue, decimalsOf, rangeOf, comboVisible, randomSeed, MAX_SLIDERS } from "./core.mjs";
+import { readState, accentOf, rowAccentOf, clampValue, decimalsOf, rangeOf, comboVisible, comboTree, randomSeed, MAX_SLIDERS } from "./core.mjs";
 
 export const ROW_H = 23;    // height of one slider row
 export const ROW_GAP = 6;   // gap between rows (matches the Vue widgets grid gap-y-1 + our own)
@@ -141,12 +141,30 @@ export function injectCSS() {
 
     .pix-sld-cpop {
       position:fixed; z-index:10030; background:#1d1d1d; border:1px solid #3a3a3a; border-radius:7px;
-      box-shadow:0 14px 40px rgba(0,0,0,0.55); padding:4px; max-height:280px; overflow-y:auto;
-      min-width:150px; font:12px 'Segoe UI',sans-serif;
+      box-shadow:0 14px 40px rgba(0,0,0,0.55); padding:4px; max-height:280px; overflow:hidden;
+      min-width:150px; font:12px 'Segoe UI',sans-serif; display:flex; flex-direction:column;
     }
     .pix-sld-copt { padding:5px 10px; border-radius:4px; color:#d8d8d8; cursor:pointer; white-space:nowrap; }
     .pix-sld-copt:hover { background:#2a2a2a; }
     .pix-sld-copt.on { color:#fff; background:var(--acc,#f66744); }
+    /* Slash-separated options render as folders. Collapsed by default; only the
+       chain holding the current pick opens, so the selected value stays visible. */
+    .pix-sld-cfold { display:flex; align-items:center; gap:5px; padding:5px 10px; border-radius:4px;
+      color:#bdbdbd; cursor:pointer; white-space:nowrap; font:11.5px 'Segoe UI',sans-serif; }
+    .pix-sld-cfold:hover { background:#2a2a2a; color:#fff; }
+    .pix-sld-cfold::before { content:"▸"; color:var(--acc,#f66744); font-size:9px; flex:none; }
+    .pix-sld-cfold.open::before { content:"▾"; }
+    .pix-sld-cfold-items { display:none; margin-left:9px; padding-left:6px; border-left:1px solid rgba(255,255,255,0.12); }
+    .pix-sld-cfold.open + .pix-sld-cfold-items { display:block; }
+    /* One live search box, no buttons. It searches the FULL value (including the
+       folder prefix), and a typed query opens the folders holding the matches. */
+    .pix-sld-cfilter { width:100%; box-sizing:border-box; background:#1d1d1d; border:1px solid #444;
+      border-radius:4px; color:#e0e0e0; font:11.5px 'Segoe UI',sans-serif; padding:4px 7px;
+      outline:none; margin-bottom:3px; }
+    .pix-sld-cfilter::placeholder { color:#777; }
+    .pix-sld-cfilter:focus { border-color:var(--acc,#f66744); }
+    .pix-sld-clist { overflow-y:auto; min-height:0; }
+    .pix-sld-cempty { padding:6px 10px; color:#8a8a8a; font-size:11.5px; font-style:italic; }
 
     /* ── Seed row - a number with Randomize (R) + New-seed (N) buttons ─────── */
     .pix-sld-seed {
@@ -503,23 +521,75 @@ function openComboPopup(node, index, anchorEl) {
 
   const pop = document.createElement("div");
   pop.className = "pix-sld-cpop";
-  pop.style.setProperty("--acc", accentOf(node));
-  vis.forEach((opt) => {
-    const item = document.createElement("div");
-    item.className = "pix-sld-copt" + (opt === s.value ? " on" : "");
-    item.textContent = opt;
-    item.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const ss = readState(node).sliders[index];
-      // Guard the type: a sibling row may have been deleted while this popup was
-      // open, shifting a different row into `index` - never stamp an option string
-      // into a non-combo row (it would break that row's Number() math).
-      if (ss && ss.type === "combo") { ss.value = opt; paintRow(node, index); node.graph?.setDirtyCanvas?.(true, true); }
-      closeComboPopup();
-    });
-    pop.appendChild(item);
-  });
+  pop.style.setProperty("--acc", rowAccentOf(node, s));
+
+  const pick = (opt) => {
+    const ss = readState(node).sliders[index];
+    // Guard the type: a sibling row may have been deleted while this popup was
+    // open, shifting a different row into `index` - never stamp an option string
+    // into a non-combo row (it would break that row's Number() math).
+    if (ss && ss.type === "combo") { ss.value = opt; paintRow(node, index); node.graph?.setDirtyCanvas?.(true, true); }
+    closeComboPopup();
+  };
+  const filt = document.createElement("input");
+  filt.className = "pix-sld-cfilter";
+  filt.type = "text";
+  filt.placeholder = "Search...";
+  filt.spellcheck = false;
+  filt.autocomplete = "off";
+  filt.title = "Type part of a name to narrow the list";
+  filt.setAttribute("aria-label", "Search the options");
+  const list = document.createElement("div");
+  list.className = "pix-sld-clist";
+  pop.append(filt, list);
+
+  const selected = String(s.value || "").split("/").filter(Boolean);
+  const render = (host, tree, sel, openAll) => {
+    for (const [name, child] of tree.folders) {
+      const head = document.createElement("div");
+      head.className = "pix-sld-cfold";
+      head.textContent = name;
+      const kids = document.createElement("div");
+      kids.className = "pix-sld-cfold-items";
+      const into = sel.length > 0 && sel[0] === name;
+      if (into || openAll) head.classList.add("open");
+      head.addEventListener("click", (e) => { e.stopPropagation(); head.classList.toggle("open"); });
+      host.append(head, kids);
+      render(kids, child, into ? sel.slice(1) : [], openAll);
+    }
+    for (const item of tree.items) {
+      const opt = document.createElement("div");
+      opt.className = "pix-sld-copt" + (item.full === s.value ? " on" : "");
+      opt.textContent = item.leaf;
+      opt.title = item.full;   // the full path, when only the leaf is shown
+      opt.addEventListener("click", (e) => { e.stopPropagation(); pick(item.full); });
+      host.appendChild(opt);
+    }
+  };
+  const rebuild = () => {
+    list.innerHTML = "";
+    const words = filt.value.toLowerCase().split(/\s+/).filter(Boolean);
+    // Same word-anywhere matching as the settings panel, on the FULL value so a
+    // search for the folder name finds everything inside it.
+    const inView = words.length ? vis.filter((o) => {
+      const n = String(o).toLowerCase();
+      return words.every((w) => n.includes(w));
+    }) : vis;
+    if (!inView.length) {
+      const empty = document.createElement("div");
+      empty.className = "pix-sld-cempty";
+      empty.textContent = "No option matches the search";
+      list.appendChild(empty);
+      return;
+    }
+    render(list, comboTree(inView), selected, words.length > 0);
+  };
+  filt.addEventListener("input", rebuild);
+  filt.addEventListener("pointerdown", (e) => e.stopPropagation());
+  filt.addEventListener("keydown", (e) => e.stopPropagation());
+  rebuild();
   document.body.appendChild(pop);
+  try { filt.focus({ preventScroll: true }); } catch {}
 
   const r = anchorEl.getBoundingClientRect();
   pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)) + "px";
@@ -549,7 +619,7 @@ export function paintRow(node, index) {
   const combo = el.querySelector(".pix-sld-combo");
   const seed = el.querySelector(".pix-sld-seed");
   const text = el.querySelector(".pix-sld-text");
-  const acc = accentOf(node);
+  const acc = rowAccentOf(node, s);
 
   // ── Toggle row ──
   if (s.type === "toggle") {

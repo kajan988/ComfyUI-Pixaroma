@@ -14,8 +14,8 @@ import { GLOBAL_ACCENT_SETTING, repaintAllAccents } from "../shared/node_setting
 import { passComfyShortcut } from "../shared/text_shortcuts.mjs";
 import {
   readState, normalizeSliders, addSlider, removeSlider, syncOutputs,
-  accentOf, BRAND, ACCENT_SETTING, MAX_SLIDERS, clampValue, ensureToggle,
-  ensureCombo, comboVisible, comboOptionsOf,
+  accentOf, rowAccentOf, BRAND, ACCENT_SETTING, MAX_SLIDERS, clampValue, ensureToggle,
+  ensureCombo, comboVisible, comboTree, comboOptionsOf,
 } from "./core.mjs";
 
 let _panel = null;
@@ -23,6 +23,8 @@ let _panelNode = null;
 let _onChange = null;
 let _cpHandle = null; // open colour-picker popup, so the panel can close it too
 let _rebuildRows = null; // rebuild the open panel's rows (e.g. after a wire change)
+let _nodeSw = null;    // the node-colour tile of the open panel
+let _rowSwatches = []; // per-row colour tiles of the open panel
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -94,9 +96,9 @@ function injectCSS() {
     .pix-sldp-t .x:hover { color:#fff; }
     .pix-sldp-b { padding:12px; display:flex; flex-direction:column; gap:8px; max-height:60vh; overflow-y:auto; }
 
-    .pix-sldp-head { display:grid; grid-template-columns:1fr 174px 56px 56px 56px 22px; gap:8px;
+    .pix-sldp-head { display:grid; grid-template-columns:1fr 174px 56px 56px 56px 22px 22px; gap:8px;
       font-size:9.5px; letter-spacing:.06em; text-transform:uppercase; color:#7a7a7a; padding:0 6px; }
-    .pix-sldp-row { display:grid; grid-template-columns:1fr 174px 56px 56px 56px 22px; gap:8px; align-items:center;
+    .pix-sldp-row { display:grid; grid-template-columns:1fr 174px 56px 56px 56px 22px 22px; gap:8px; align-items:center;
       background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.10); border-radius:6px; padding:6px; }
 
     /* a combo row's filter button spans the three value columns */
@@ -120,7 +122,15 @@ function injectCSS() {
     .pix-sldp-fpop .fh .ff:focus { border-color:var(--acc,${BRAND}); }
     .pix-sldp-fpop .fh .fa { flex:none; font-size:10.5px; color:var(--acc,${BRAND}); cursor:pointer; user-select:none; }
     .pix-sldp-fpop .fh .fa:hover { text-decoration:underline; }
-    .pix-sldp-flist { overflow-y:auto; scrollbar-gutter:stable; padding:6px; display:flex; flex-direction:column; gap:3px; }
+    .pix-sldp-flist { overflow-y:auto; overflow-x:auto; scrollbar-gutter:stable; padding:6px; display:flex; flex-direction:column; gap:3px; }
+    .pix-sldp-ffold { display:flex; align-items:center; gap:6px; padding:5px 8px; border-radius:5px;
+      color:#bdbdbd; cursor:pointer; font-size:11.5px; border:1px solid transparent; user-select:none; }
+    .pix-sldp-ffold:hover { background:rgba(255,255,255,0.04); border-color:rgba(255,255,255,0.12); color:#fff; }
+    .pix-sldp-ffold::before { content:"▸"; color:var(--acc,${BRAND}); font-size:9px; }
+    .pix-sldp-ffold[data-open="1"]::before { content:"▾"; }
+    .pix-sldp-ffold-items { display:none; margin-left:7px; padding-left:5px; border-left:1px solid rgba(255,255,255,0.12);
+      flex-direction:column; gap:3px; }
+    .pix-sldp-ffold-items.on { display:flex; }
     .pix-sldp-fempty { padding:10px 8px; font-size:11.5px; color:#8a8a8a; font-style:italic; }
     .pix-sldp-fopt { display:flex; align-items:center; gap:9px; padding:6px 8px; border-radius:5px; cursor:pointer;
       font-size:12px; color:#bdbdbd; border:1px solid transparent; }
@@ -156,6 +166,8 @@ function injectCSS() {
     .pix-sldp-acc .sub { font-size:11px; color:#8a8a8a; }
     .pix-sldp-sw { width:30px; height:22px; border-radius:5px; border:1px solid #555; cursor:pointer; flex:none; }
     .pix-sldp-sw:hover { border-color:#fff; }
+    .pix-sldp-rowsw { width:18px; height:18px; border-radius:4px; border:1px solid #666; cursor:pointer; }
+    .pix-sldp-rowsw:hover { border-color:#fff; }
 
     .pix-sldp-f { display:flex; gap:8px; padding:10px 12px; border-top:1px solid #333; background:#1f1f1f; }
     .pix-sldp-btn { border:1px solid #444; background:rgba(255,255,255,0.04); color:#d8d8d8; border-radius:5px;
@@ -269,12 +281,25 @@ export function closeSlidersPanel() {
   _panelNode = null;
   _onChange = null;
   _rebuildRows = null;
+  _nodeSw = null;
+  _rowSwatches = [];
   document.removeEventListener("pointerdown", outsideClose, true);
   document.removeEventListener("keydown", escClose, true);
 }
 
 export function closeSlidersPanelFor(node) {
   if (_panelNode === node) closeSlidersPanel();
+}
+
+// Keep the panel's tiles in step with the node's accent, including rows with no
+// custom colour. Called when the accent changes here or from a global default.
+export function refreshSlidersPanelAccent(node) {
+  if (!_panel || _panelNode !== node) return;
+  const a = accentOf(node);
+  _panel.style.setProperty("--acc", a);
+  if (_nodeSw) _nodeSw.style.background = a;
+  const st = readState(node);
+  _rowSwatches.forEach((rsw, i) => { rsw.style.background = rowAccentOf(node, st.sliders[i]); });
 }
 
 // Rebuild the open panel's rows if it belongs to this node - called when a wire
@@ -309,7 +334,7 @@ function openFilterPopup(node, s, anchorEl, onChange) {
   const opts = Array.isArray(s.options) ? s.options : [];
 
   const pop = el("div", "pix-sldp-fpop");
-  pop.style.setProperty("--acc", accentOf(node));
+  pop.style.setProperty("--acc", rowAccentOf(node, s));
   const fh = el("div", "fh");
   const allBtn = el("span", "fa", "All");
   const noneBtn = el("span", "fa", "None");
@@ -344,39 +369,72 @@ function openFilterPopup(node, s, anchorEl, onChange) {
     onChange && onChange();
   };
 
+  // Folders start closed, except the chain holding the current pick / default
+  // so those rows stay visible. Open state lasts only while this popup is up.
+  const openFolders = new Set();
+  const seedOpen = (v) => {
+    const parts = String(v == null ? "" : v).split("/").filter(Boolean);
+    for (let i = 1; i < parts.length; i++) openFolders.add(parts.slice(0, i).join("/"));
+  };
+  seedOpen(s.value);
+  seedOpen(s.def);
+
   function rebuild() {
     list.innerHTML = "";
     const set = shown();
     const inView = matching();
-    if (!inView.length) list.append(el("div", "pix-sldp-fempty", "No option matches the filter"));
-    inView.forEach((o) => {
-      const r = el("div", "pix-sldp-fopt");
-      r.setAttribute("data-on", set.has(o) ? "1" : "0");
-      r.setAttribute("data-def", s.def === o ? "1" : "0");
-      const lab = el("span", null, o);
-      lab.title = o;   // the full name, when a very long one is cut short
-      lab.style.cssText = "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
-      r.append(el("span", "ck", set.has(o) ? "✓" : ""), lab, el("span", "star", "★"));
-      const star = r.querySelector(".star");
-      star.title = "Set as the default";
-      r.addEventListener("click", (e) => {
-        if (e.target === star) return;
-        const set2 = shown();
-        if (set2.has(o)) set2.delete(o); else set2.add(o);
-        if (!set2.size) set2.add(o);   // keep at least one shown
-        commit(set2);
-        rebuild();
-      });
-      star.addEventListener("click", (e) => {
-        e.stopPropagation();
-        s.def = o;
-        const set2 = shown();
-        if (!set2.has(o)) set2.add(o);   // a default must be shown
-        commit(set2);
-        rebuild();
-      });
-      list.append(r);
-    });
+    if (!inView.length) { list.append(el("div", "pix-sldp-fempty", "No option matches the filter")); return; }
+
+    const render = (host, tree, path) => {
+      for (const [name, child] of tree.folders) {
+        const fp = path ? `${path}/${name}` : name;
+        const head = el("div", "pix-sldp-ffold", name);
+        const kids = el("div", "pix-sldp-ffold-items");
+        const apply = (open) => {
+          head.setAttribute("data-open", open ? "1" : "0");
+          kids.classList.toggle("on", open);
+        };
+        apply(openFolders.has(fp));
+        head.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const open = !openFolders.has(fp);
+          if (open) openFolders.add(fp); else openFolders.delete(fp);
+          apply(open);
+        });
+        host.append(head, kids);
+        render(kids, child, fp);
+      }
+      for (const item of tree.items) {
+        const o = item.full;
+        const r = el("div", "pix-sldp-fopt");
+        r.setAttribute("data-on", set.has(o) ? "1" : "0");
+        r.setAttribute("data-def", s.def === o ? "1" : "0");
+        const lab = el("span", null, item.leaf);
+        lab.title = o;   // the full name, when the folder tree hides the prefix
+        lab.style.cssText = "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+        r.append(el("span", "ck", set.has(o) ? "✓" : ""), lab, el("span", "star", "★"));
+        const star = r.querySelector(".star");
+        star.title = "Set as the default";
+        r.addEventListener("click", (e) => {
+          if (e.target === star) return;
+          const set2 = shown();
+          if (set2.has(o)) set2.delete(o); else set2.add(o);
+          if (!set2.size) set2.add(o);   // keep at least one shown
+          commit(set2);
+          rebuild();
+        });
+        star.addEventListener("click", (e) => {
+          e.stopPropagation();
+          s.def = o;
+          const set2 = shown();
+          if (!set2.has(o)) set2.add(o);   // a default must be shown
+          commit(set2);
+          rebuild();
+        });
+        host.append(r);
+      }
+    };
+    render(list, comboTree(inView), "");
   }
   // All / None act on the options in view: everything with no filter (as before),
   // only the matching ones while a filter is typed. None still keeps one ticked.
@@ -440,18 +498,17 @@ export function openSlidersPanel(node, onChange) {
 
   // Repaint the panel in the chosen accent without rebuilding it (that would
   // tear the colour picker down mid-interaction).
-  const repaintAccent = () => {
-    const a = accentOf(node);
-    panel.style.setProperty("--acc", a);
-    sw.style.background = a;
-  };
+  const repaintAccent = () => refreshSlidersPanelAccent(node);
 
   function buildRows() {
+    try { _cpHandle?.close(); } catch {}   // an open picker's anchor is about to go
+    _cpHandle = null;
+    _rowSwatches = [];
     body.innerHTML = "";
     const st = readState(node);
 
     const head = el("div", "pix-sldp-head");
-    ["Name", "Type", "Min · On", "Max · Off", "Step · Def", ""].forEach((h) => head.appendChild(el("span", null, h)));
+    ["Name", "Type", "Min · On", "Max · Off", "Step · Def", "Clr", ""].forEach((h) => head.appendChild(el("span", null, h)));
     body.appendChild(head);
 
     st.sliders.forEach((s, i) => {
@@ -516,11 +573,35 @@ export function openSlidersPanel(node, onChange) {
         if (removeSlider(node, i)) { fire(); buildRows(); }
       });
 
+      // Per-row colour. Clear (or Reset) removes the override so the row follows
+      // this node's accent again; nothing is written to a global setting.
+      const rowSw = el("div", "pix-sldp-rowsw");
+      _rowSwatches.push(rowSw);
+      rowSw.style.background = rowAccentOf(node, s);
+      rowSw.title = "This control's colour (clear = use this node's colour)";
+      rowSw.addEventListener("click", (e) => {
+        e.stopPropagation();
+        try { _cpHandle?.close(); } catch {}
+        _cpHandle = openPixaromaColorPickerPopup(rowSw, {
+          initialColor: s.accent || null,
+          swatches: BUTTON_PALETTE,
+          wide: true,
+          showClear: true,
+          resetColor: null,
+          onPick: (c) => {
+            if (c) s.accent = c;
+            else delete s.accent;
+            rowSw.style.background = rowAccentOf(node, s);
+            fire();                       // repaint the node face live
+          },
+        });
+      });
+
       // Seed / Text rows have no min/max/step - a short hint spans those columns.
       if (s.type === "seed" || s.type === "text") {
         const note = el("span", null, s.type === "seed" ? "randomize with R / N on the node" : "type into it on the node");
         note.style.cssText = "grid-column:3 / 6; color:#7a7a7a; font-size:11px; padding-left:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;";
-        row.append(name, seg, note, del);
+        row.append(name, seg, note, rowSw, del);
         body.appendChild(row);
         return;
       }
@@ -539,7 +620,7 @@ export function openSlidersPanel(node, onChange) {
           e.stopPropagation();
           openFilterPopup(node, s, filterBtn, () => { fire(); buildRows(); });
         });
-        row.append(name, seg, filterBtn, del);
+        row.append(name, seg, filterBtn, rowSw, del);
         body.appendChild(row);
         return;
       }
@@ -605,7 +686,7 @@ export function openSlidersPanel(node, onChange) {
         c3 = minInput; c4 = maxInput; c5 = stepInput;
       }
 
-      row.append(name, seg, c3, c4, c5, del);
+      row.append(name, seg, c3, c4, c5, rowSw, del);
       body.appendChild(row);
     });
 
@@ -625,6 +706,7 @@ export function openSlidersPanel(node, onChange) {
 
   // the swatch is built once so the picker never loses its anchor
   const sw = el("div", "pix-sldp-sw");
+  _nodeSw = sw;
   sw.title = "Pick the colour these controls paint with";
   sw.style.background = accentOf(node);
   sw.addEventListener("click", () => {

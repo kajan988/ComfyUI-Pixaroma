@@ -48,7 +48,7 @@ import {
   injectCSS, syncRowWidgets, renderAll, alignOutputsLegacy, watchAlign, unwatchAlign, scheduleAlign,
   closeComboPopup, ROW_H, ROW_GAP, ADD_H, MIN_W, DEFAULT_W,
 } from "./ui.mjs";
-import { openSlidersPanel, closeSlidersPanelFor, rebuildSlidersPanelFor } from "./settings.mjs";
+import { openSlidersPanel, closeSlidersPanelFor, rebuildSlidersPanelFor, refreshSlidersPanelAccent } from "./settings.mjs";
 
 // Sliders Pixaroma - a panel of sliders that drives numbers across the workflow.
 //
@@ -489,7 +489,7 @@ registerNodeHelp(CLASS, {
       defs: [
         ["Slider", "For a number: steps, cfg, denoise, a LoRA strength, a width. Drag it (hold Shift for fine control) or double-click to type. Whole number or decimal is decided by the input you plug it into."],
         ["Switch", "For a true / false setting. Click to flip it. Sends true / false, or 1 / 0 for a number input. You can rename its two states and set which one it starts in."],
-        ["Dropdown", "For a picker: sampler, scheduler, checkpoint, VAE, a LoRA name. It learns the whole list from the input; in the settings you tick which options to show, so it only offers the ones you actually use. For a long list, type part of a name in the filter box at the top, then All or None ticks or unticks just the matching ones. Added or deleted a model? Press R on the canvas (Refresh Node Definitions) and the dropdown takes the new list, also when it is wired through Set and Get nodes. A dropdown made before this update needs one direct re-wire to its picker first. Your pick stays; if its file is gone, the run tells you."],
+        ["Dropdown", "For a picker: sampler, scheduler, checkpoint, VAE, a LoRA name. It learns the whole list from the input; click its value to open the list and type in the search box to find one. In the settings you tick which options to show, so it only offers the ones you actually use. For a long list, type part of a name in the filter box at the top, then All or None ticks or unticks just the matching ones. Names with `/` are grouped into nested, collapsed folders - click a folder to open it. Added or deleted a model? Press R on the canvas (Refresh Node Definitions) and the dropdown takes the new list, also when it is wired through Set and Get nodes. A dropdown made before this update needs one direct re-wire to its picker first. Your pick stays; if its file is gone, the run tells you."],
         ["Seed", "For a seed input. R randomizes it on every run, N rolls a new fixed one, or click the number to type an exact seed."],
         ["Text", "For words: a prompt, a filename, a style tag. Type straight into it on the node."],
       ],
@@ -507,7 +507,9 @@ registerNodeHelp(CLASS, {
       body:
         "Right-click the node for the settings panel: add and remove controls, rename them, set a slider's range, " +
         "choose which options a dropdown shows, and pick the colour the node paints with (per node, and you can save " +
-        "it as the default for every new Control Panel node). Reset values sends the sliders to the middle of their " +
+        "it as the default for every new Control Panel node). Every row also has its own colour swatch: clear it to " +
+        "follow this node's colour, or pick one for that control alone - it never carries over to another node. " +
+        "Reset values sends the sliders to the middle of their " +
         "range and the switches and dropdowns to their default, leaving seeds and text as they are. Once a control " +
         "is wired its type is fixed to match that input, so unplug it if you want to change the type.",
     },
@@ -536,8 +538,10 @@ registerNodeHelp(CLASS, {
 registerNodeSettings(CLASS, {
   title: "Control Panel",
   // This node paints from its OWN --acc var (set on inner elements), so the
-  // generic repaint cannot reach it - run its own render instead.
-  onChange: (node) => refresh(node),
+  // generic repaint cannot reach it - run its own render instead. The open
+  // settings panel has its own tiles, refreshed here too (including a default
+  // change made while the panel is open).
+  onChange: (node) => { refresh(node); refreshSlidersPanelAccent(node); },
   ownMenuItem: true,
   open: (node) => openSlidersPanel(node, () => { refresh(node); fitNode(node); }),
 });

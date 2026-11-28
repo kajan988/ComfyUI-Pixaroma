@@ -3,7 +3,7 @@
 // State lives on node.properties.slidersState (Vue Compat #9) and is injected
 // into the hidden SlidersState input at submit time by index.js.
 //
-//   { version, accent, sliders: [ { name, type, min, max, step, value } ] }
+//   { version, accent, sliders: [ { name, type, min, max, step, value, accent } ] }
 //
 //   type   "auto" until first connected, then "int" | "float" (a number slider),
 //          or "toggle" (an on/off switch). A toggle row also carries: value 0/1,
@@ -11,6 +11,7 @@
 //          onLabel / offLabel (display-only state words). min/max/step are ignored
 //          for a toggle.
 //   accent null = follow the global default setting; a hex string overrides it.
+//   A row's own accent overrides the node's; absent = follow the node.
 
 import { app } from "../../../scripts/app.js";
 import { globalAccent } from "../shared/node_settings.mjs";
@@ -70,6 +71,13 @@ export function accentOf(node) {
     if (typeof v === "string" && v.trim()) return v.trim();
   } catch {}
   return globalAccent() || BRAND;   // then the master Pixaroma default
+}
+
+// A row's own colour wins; unset keeps the built-in default chain above. Never
+// stored outside this node's state and never sent to Python (display-only).
+export function rowAccentOf(node, s) {
+  const own = s?.accent;
+  return (typeof own === "string" && own.trim()) ? own.trim() : accentOf(node);
 }
 
 // Decimal places implied by a slider's step (0.01 -> 2). Used for display and
@@ -133,6 +141,24 @@ export function comboVisible(s) {
   const opts = Array.isArray(s.options) ? s.options : [];
   const allow = Array.isArray(s.allowed) ? s.allowed.filter((o) => opts.includes(o)) : [];
   return allow.length ? allow : opts;
+}
+
+// Turn "a/b/c" options into nested folders for the two dropdown lists. Values
+// with no slash stay at the root; each item keeps its FULL string so a pick is
+// still the exact value ComfyUI expects, whatever the folder tree looks like.
+export function comboTree(options) {
+  const root = { folders: new Map(), items: [] };
+  for (const o of options || []) {
+    const full = String(o);
+    const parts = full.split("/").filter(Boolean);
+    let node = root;
+    for (const part of parts.slice(0, -1)) {
+      if (!node.folders.has(part)) node.folders.set(part, { folders: new Map(), items: [] });
+      node = node.folders.get(part);
+    }
+    node.items.push({ full, leaf: parts.length ? parts[parts.length - 1] : full });
+  }
+  return root;
 }
 
 export function ensureCombo(s) {
